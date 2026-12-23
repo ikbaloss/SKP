@@ -31,7 +31,7 @@ td.n,th.n{text-align:right;white-space:nowrap}
 <body>
 <main>
 <h1>Rekap SKP Periset</h1>
-<p>Gabungkan banyak file SKP (.xlsx) menjadi satu file: sheet <b>REKAP</b> diikuti satu sheet per periset, urut abjad. Semua diproses di komputer ini; tidak ada data yang diunggah.</p>
+<p>Gabungkan banyak file SKP (.xlsx) menjadi satu file: sheet <b>REKAP</b>, sheet <b>Capaian PRMB</b>, lalu satu sheet per periset, urut abjad. Semua diproses di komputer ini; tidak ada data yang diunggah.</p>
 <label id="drop">Klik untuk memilih file, atau seret file .xlsx ke sini
 <input id="files" type="file" accept=".xlsx" multiple></label>
 <ul id="list"></ul>
@@ -312,6 +312,16 @@ function plain(v){
   if("result" in v)return plain(v.result);
   return "";
 }
+/* isi kolom Judul/Bukti Kegiatan apa adanya, termasuk tautannya */
+function evidence(cell){
+  const v=cell.value;let text,link=cell.hyperlink||"";
+  if(v instanceof Date)text=v.toISOString().slice(0,10);
+  else text=String(plain(v)).trim();
+  const f=v&&typeof v==="object"&&String(v.formula||"").match(/^HYPERLINK\(\s*"([^"]+)"/i);
+  if(f)link=f[1];
+  if(!link&&/^https?:\/\/\S+$/i.test(text))link=text;
+  return {text:text||link,link};
+}
 function num(v){
   v=plain(v);
   if(typeof v==="number")return v;
@@ -355,7 +365,7 @@ async function parseFile(file){
     const found={};
     ws.getRow(r).eachCell((c,i)=>{const t=clean(plain(c.value)).toLowerCase();
       if(t==="komponen")found.cat=i;else if(t==="butir hasil kerja")found.butir=i;
-      else if(t.startsWith("subtotal"))found.sub=i;else if(t==="status")found.status=i;
+      else if(t.startsWith("subtotal"))found.sub=i;else if(t==="status")found.status=i;else if(t.startsWith("judul"))found.title=i;
       else if(t==="nilai/item")found.nilai=i;else if(t==="kuantitas")found.qty=i;});
     if(found.cat&&found.butir&&found.sub){head=r;Object.assign(col,found);}
   }
@@ -373,8 +383,9 @@ async function parseFile(file){
     }else if(!value&&clean(plain(cell.value))&&clean(plain(cell.value))!=="0")notes.push("baris "+r+": Subtotal bukan angka, dianggap 0");
     if(col.status){const s=clean(plain(row.getCell(col.status).value));if(s&&s.toUpperCase()!=="PUBLISHED")unpublished++;}
     total+=value;
-    items.push({cat:CATS.find(x=>x.toLowerCase()===cat.toLowerCase())||cat||"(Tanpa Komponen)",butir,value,ref:computed?null:cell.address});
+    items.push({cat:CATS.find(x=>x.toLowerCase()===cat.toLowerCase())||cat||"(Tanpa Komponen)",butir,value,ref:computed?null:cell.address,proof:col.title?evidence(row.getCell(col.title)):{text:"",link:""}});
   }
+  if(!col.title)notes.push("kolom Judul/Bukti Kegiatan tidak ditemukan");
   if(!items.length)notes.push("tidak ada baris capaian");
   if(unpublished)notes.push(unpublished+" baris berstatus selain PUBLISHED (tetap dijumlahkan)");
   const info=a=>clean(plain(ws.getCell(a).value)).replace(/^[:\s]+/,"");
@@ -384,7 +395,7 @@ async function parseFile(file){
 }
 
 function sheetNames(list){
-  const used=new Set(["rekap","history"]);
+  const used=new Set(["rekap","capaian prmb","history"]);
   list.forEach(p=>{
     const base=p.name.replace(/[\[\]:*?\/\\]/g," ").replace(/^'+|'+$/g,"").trim()||"Periset";
     let s=base.slice(0,31).trim(),i=2;
@@ -399,13 +410,20 @@ function summarize(list){
     let n=norm(it.butir);n=alias.get(n)||n;
     const key=it.cat.toLowerCase()+"|"+n,m=master.get(key);
     let row=rows.get(key);
-    if(!row)rows.set(key,row={cat:it.cat,label:m?m.label:it.butir,order:m?m.order:1e6,known:!!m,values:list.map(()=>0),refs:list.map(()=>[]),variants:new Set()});
+    if(!row)rows.set(key,row={cat:it.cat,label:m?m.label:it.butir,order:m?m.order:1e6,known:!!m,values:list.map(()=>0),refs:list.map(()=>[]),proofs:list.map(()=>[]),variants:new Set()});
     row.values[i]=round(row.values[i]+it.value);
-    if(it.value){row.refs[i].push(it.ref);row.variants.add(it.butir);}
+    if(it.value){row.refs[i].push(it.ref);row.proofs[i].push(it.proof);row.variants.add(it.butir);}
   }));
   const rank=c=>{const i=CATS.indexOf(c);return i<0?CATS.length:i;};
   return [...rows.values()].filter(r=>r.values.some(v=>v!==0))
     .sort((a,b)=>rank(a.cat)-rank(b.cat)||a.cat.localeCompare(b.cat)||a.order-b.order||a.label.localeCompare(b.label,"id"));
+}
+
+/* satu baris per bukti; urutan peneliti mengikuti list yang sudah urut abjad */
+function achievements(rows,list){
+  const out=[];
+  rows.forEach(r=>list.forEach((p,i)=>r.proofs[i].forEach(e=>out.push({cat:r.cat,label:r.label,name:p.name,text:e.text,link:e.link}))));
+  return out;
 }
 
 const copy=o=>o==null?o:JSON.parse(JSON.stringify(o));
@@ -473,8 +491,23 @@ function build(list){
       if(c>2&&r>1)cell.numFmt="#,##0.00";
     }
   });
+  const cap=wb.addWorksheet("Capaian PRMB",{views:[{state:"frozen",ySplit:1}],pageSetup:{orientation:"landscape",fitToPage:true,fitToWidth:1,fitToHeight:0,printTitlesRow:"1:1"}});
+  cap.columns=[{width:26},{width:60},{width:28},{width:90}];
+  cap.addRow(["Komponen","Butir Kerja","Peneliti","Judul/Bukti Kegiatan"]);
+  const achieved=achievements(rows,list);
+  achieved.forEach(a=>cap.addRow([a.cat,a.label,a.name,a.link?{text:a.text,hyperlink:a.link}:a.text]));
+  cap.eachRow((row,r)=>{
+    for(let c=1;c<=4;c++){
+      const cell=row.getCell(c);
+      cell.border={top:line,left:line,bottom:line,right:line};
+      cell.alignment={vertical:"top",wrapText:true,horizontal:r===1?"center":"left"};
+      if(r===1){cell.font={bold:true};cell.fill=fill("FFDCE9F6");}
+      else if(c===4&&cell.hyperlink)cell.font={color:{argb:"FF0563C1"},underline:true};
+    }
+  });
+  cap.autoFilter="A1:D"+cap.rowCount;
   list.forEach(p=>copySheet(p.ws,wb.addWorksheet(p.sheet),wb,p.font));
-  return {wb,rows};
+  return {wb,rows,achieved};
 }
 
 /* ---------- antarmuka ---------- */
@@ -500,6 +533,12 @@ function render(){
     output.rows.forEach(r=>tr([r.cat,r.label,...r.values.map((v,i)=>r.refs[i].length?v:"")],"td"));
     const sc=el("div",null,"scroll");sc.append(table);
     $("preview").append(el("h2","Pratinjau REKAP ("+output.rows.length+" butir)"),sc);
+    const t2=el("table"),line=(cells,tag,link)=>{const r=el("tr");cells.forEach((v,i)=>{const c=el(tag,v);
+      if(i===3&&/^https?:/i.test(link||"")){const a=el("a",v);a.href=link;a.target="_blank";a.rel="noopener";c.replaceChildren(a);}r.append(c);});t2.append(r);};
+    line(["Komponen","Butir Kerja","Peneliti","Judul/Bukti Kegiatan"],"th");
+    output.achieved.forEach(a=>line([a.cat,a.label,a.name,a.text],"td",a.link));
+    const s2=el("div",null,"scroll");s2.append(t2);
+    $("preview").append(el("h2","Pratinjau Capaian PRMB ("+output.achieved.length+" baris)"),s2);
     output.rows.filter(r=>!r.known).forEach(r=>log.push(el("li","Butir di luar daftar baku (tetap dimasukkan): "+r.cat+" / "+r.label,"warn")));
   }
   const ul=el("ul");ul.append(...log);$("log").replaceChildren(ul);
